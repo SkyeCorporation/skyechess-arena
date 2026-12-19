@@ -21,7 +21,8 @@ interface BoardProps {
   /** Squares the selected piece may go to right now (empty while waiting for the opponent). */
   targetsFor: (square: string) => string[];
   lastMove: { from: string; to: string } | null;
-  premove: { from: string; to: string } | null;
+  /** Queued premoves, oldest first. */
+  premoves: { from: string; to: string }[];
   checkSquare: string | null;
   badge: { square: string; rating: Rating } | null;
   onMove: (from: string, to: string) => void;
@@ -49,7 +50,7 @@ const NAMES: Record<string, string> = {
 };
 
 export function Board(props: BoardProps) {
-  const { pieces, orientation, myColor, targetsFor, lastMove, premove, checkSquare, badge } = props;
+  const { pieces, orientation, myColor, targetsFor, lastMove, premoves, checkSquare, badge } = props;
   const ref = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
@@ -91,7 +92,6 @@ export function Board(props: BoardProps) {
       return;
     }
     if (mine) {
-      if (premove) props.onCancelPremove();
       setSelected(sq);
       e.currentTarget.setPointerCapture(e.pointerId);
       setDrag({
@@ -135,7 +135,7 @@ export function Board(props: BoardProps) {
       const sq = `${FILES[f] ?? "a"}${r + 1}`;
       const dark = (f + r) % 2 === 0;
       const isLast = lastMove && (lastMove.from === sq || lastMove.to === sq);
-      const isPre = premove && (premove.from === sq || premove.to === sq);
+      const isPre = premoves.some((p) => p.from === sq || p.to === sq);
       const isTarget = targets.includes(sq);
       squares.push(
         <div

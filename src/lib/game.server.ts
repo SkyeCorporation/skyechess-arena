@@ -6,7 +6,8 @@ import type { Json } from "@/integrations/supabase/types";
 import { searchBest } from "./chess/localEngine";
 import { classifyMove, isSacrifice, winPctFor } from "./chess/rating";
 import {
-  DIFFICULTIES,
+  BOT_NAME,
+  botColor,
   type Analysis,
   type Color,
   type Difficulty,
@@ -126,12 +127,19 @@ function blank(code: string, mode: GameData["mode"]): GameData {
   };
 }
 
-export async function createAiGame(difficulty: Difficulty, name?: string | null): Promise<GameData> {
+/** Starts a bot game. The visitor's colour is random unless `side` picks one. */
+export async function createAiGame(
+  difficulty: Difficulty,
+  name?: string | null,
+  side?: Color | null,
+): Promise<GameData> {
   const game = blank(newCode(), "ai");
-  const d = DIFFICULTIES[difficulty];
   game.difficulty = difficulty;
-  game.white = { name: name?.trim() ? cleanName(name) : "Kamu", bot: false };
-  game.black = { name: `Bot ${d.label} (${d.elo})`, bot: true };
+  const human = { name: name?.trim() ? cleanName(name) : "Kamu", bot: false };
+  const bot = { name: BOT_NAME, bot: true };
+  const humanColor: Color = side ?? (Math.random() < 0.5 ? "w" : "b");
+  game.white = humanColor === "w" ? human : bot;
+  game.black = humanColor === "w" ? bot : human;
   game.status = "active";
   await insert(game);
   return game;
@@ -294,7 +302,7 @@ async function botTurn(game: GameData, chess: Chess): Promise<MoveRecord> {
 }
 
 function colorOfCaller(game: GameData, name: string | null | undefined): Color {
-  if (game.mode === "ai") return "w";
+  if (game.mode === "ai") return botColor(game) === "w" ? "b" : "w";
   const n = cleanName(name);
   if (sameName(game.white.name, n)) return "w";
   if (game.black && sameName(game.black.name, n)) return "b";
@@ -353,7 +361,7 @@ export async function playBot(code: string): Promise<GameData> {
   const { game, version } = await load(code);
   if (game.mode !== "ai" || game.status !== "active") return game;
   const chess = replay(game);
-  if (chess.turn() !== "b") return game;
+  if (chess.turn() !== botColor(game)) return game;
   await botTurn(game, chess);
   await save(game, version);
   return game;

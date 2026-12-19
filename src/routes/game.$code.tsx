@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Link, createFileRoute, type ErrorComponentProps } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { Check, Copy, Flag, Loader2 } from "lucide-react";
+import { Check, Copy, Flag, Loader2, Undo2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
@@ -11,8 +11,9 @@ import { RatingDot, RatingPill } from "@/components/chess/RatingBadge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { winPct } from "@/lib/chess/rating";
-import type { Color, GameData } from "@/lib/chess/types";
-import { buildView, type PendingMove } from "@/lib/chess/view";
+import { botPhoto } from "@/lib/chess/botAvatar";
+import { BOT_TAGLINE, DIFFICULTIES, botColor, type Color, type GameData } from "@/lib/chess/types";
+import { applyPremoves, buildView, canPremove, type PendingMove, type Premove } from "@/lib/chess/view";
 import { joinGame, requestBotMove, resign, sendMove } from "@/lib/game.functions";
 import { gameQuery, nameKey, unwrap } from "@/lib/gameQuery";
 import { cn } from "@/lib/utils";
@@ -34,6 +35,8 @@ export const Route = createFileRoute("/game/$code")({
   notFoundComponent: MissingRoom,
   errorComponent: RoomError,
 });
+
+const MAX_PREMOVES = 12;
 
 function Shell({ children }: { children: React.ReactNode }) {
   return (
@@ -66,17 +69,43 @@ function RoomError({ error }: ErrorComponentProps) {
   );
 }
 
-function PlayerBar(props: { name: string; color: Color; active: boolean; thinking: boolean; you: boolean }) {
+function PlayerBar(props: {
+  name: string;
+  color: Color;
+  active: boolean;
+  thinking: boolean;
+  you: boolean;
+  /** Photo and level line, set only for the bot. */
+  bot?: { photo: string; level: string } | null;
+}) {
   return (
     <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-xl bg-card px-3 py-2">
       <div className="flex min-w-0 items-center gap-2.5">
+        {props.bot ? (
+          <img
+            src={props.bot.photo}
+            alt={`Foto ${props.name}`}
+            width={40}
+            height={40}
+            className="size-10 shrink-0 rounded-full object-cover ring-2 ring-primary"
+          />
+        ) : null}
         <span
           className={cn(
-            "size-6 shrink-0 rounded-full ring-2 ring-border",
+            "shrink-0 rounded-full ring-2 ring-border",
+            props.bot ? "size-3" : "size-6",
             props.color === "w" ? "bg-board-light" : "bg-background",
           )}
+          title={props.color === "w" ? "Putih" : "Hitam"}
         />
-        <span className="truncate font-display font-bold">{props.name}</span>
+        <div className="min-w-0">
+          <span className="block truncate font-display font-bold">{props.name}</span>
+          {props.bot && (
+            <span className="block truncate text-xs text-muted-foreground">
+              {BOT_TAGLINE} · {props.bot.level}
+            </span>
+          )}
+        </div>
         {props.you && <span className="shrink-0 text-xs text-muted-foreground">(kamu)</span>}
       </div>
       {props.thinking ? (
@@ -104,7 +133,7 @@ function GamePage() {
   const [name, setName] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [pending, setPending] = useState<PendingMove | null>(null);
-  const [premove, setPremove] = useState<{ from: string; to: string } | null>(null);
+  const [premoves, setPremoves] = useState<Premove[]>([]);
   const [promo, setPromo] = useState<{ from: string; to: string } | null>(null);
   const [joinName, setJoinName] = useState("");
   const [copied, setCopied] = useState(false);
@@ -119,7 +148,7 @@ function GamePage() {
   const turn = view.chess.turn();
 
   const myColor: Color | null = useMemo(() => {
-    if (game.mode === "ai") return "w";
+    if (game.mode === "ai") return botColor(game) === "w" ? "b" : "w";
     if (!name) return null;
     const n = name.toLowerCase();
     if (game.white.name.toLowerCase() === n) return "w";
@@ -163,7 +192,7 @@ function GamePage() {
     onError: (e: Error) => {
       toast.error(e.message);
       setPending(null);
-      setPremove(null);
+      setPremoves([]);
       void qc.invalidateQueries({ queryKey: options.queryKey });
     },
   });
@@ -196,52 +225,69 @@ function GamePage() {
     onError: (e: Error) => toast.error(e.message),
   });
 
-  // The bot answers whenever it is Black's turn in a bot game.
+  // The bot answers whenever it is its turn in a bot game.
   const botMutate = bot.mutate;
   useEffect(() => {
     if (game.mode !== "ai" || game.status !== "active" || pending) return;
-    if (game.moves.length % 2 !== 1 || botTried.current === game.moves.length) return;
+    const toMove: Color = game.moves.length % 2 === 0 ? "w" : "b";
+    if (toMove !== botColor(game) || botTried.current === game.moves.length) return;
     botTried.current = game.moves.length;
     botMutate();
   }, [game, pending, botMutate]);
 
+  const mutateMove = moving.mutate;
   const submit = useCallback(
     (from: string, to: string, promotion: string | null) => {
       const m: PendingMove = { from, to, promotion, base: game.moves.length };
       setPending(m);
-      moving.mutate(m);
+      mutateMove(m);
     },
-    [game.moves.length, moving],
+    [game.moves.length, mutateMove],
   );
 
   const legal = (from: string, to: string) =>
     view.chess.moves({ verbose: true }).filter((m) => m.from === from && m.to === to);
 
-  // A premove fires as soon as the turn comes back, if it is still legal.
+  // The oldest premove fires as soon as the turn comes back. If it is no longer legal the whole queue is dropped.
   useEffect(() => {
-    if (!premove || !canMoveNow) return;
-    const options = view.chess
+    const next = premoves[0];
+    if (!next || !canMoveNow) return;
+    const first = view.chess
       .moves({ verbose: true })
-      .filter((m) => m.from === premove.from && m.to === premove.to);
-    setPremove(null);
-    const first = options[0];
-    if (first) submit(premove.from, premove.to, first.promotion ? "q" : null);
-  }, [premove, canMoveNow, view, submit]);
+      .find((m) => m.from === next.from && m.to === next.to);
+    if (!first) {
+      setPremoves([]);
+      return;
+    }
+    setPremoves((q) => q.slice(1));
+    submit(next.from, next.to, first.promotion ? "q" : null);
+  }, [premoves, canMoveNow, view, submit]);
+
+  useEffect(() => {
+    if (!active) setPremoves([]);
+  }, [active]);
+
+  const shownPieces = useMemo(
+    () => (myColor ? applyPremoves(view.pieces, premoves, myColor) : view.pieces),
+    [view.pieces, premoves, myColor],
+  );
 
   const onMove = (from: string, to: string) => {
     if (!myColor || !active) return;
-    if (canMoveNow) {
+    if (canMoveNow && premoves.length === 0) {
       const first = legal(from, to)[0];
       if (!first) return;
       if (first.promotion) setPromo({ from, to });
       else submit(from, to, null);
       return;
     }
-    setPremove({ from, to });
+    const piece = shownPieces.find((p) => p.square === from);
+    if (!piece || piece.color !== myColor || !canPremove(piece, to) || premoves.length >= MAX_PREMOVES) return;
+    setPremoves([...premoves, { from, to }]);
   };
 
   const targetsFor = (sq: string) =>
-    canMoveNow
+    canMoveNow && premoves.length === 0
       ? view.chess
           .moves({ verbose: true })
           .filter((m) => m.from === sq)
@@ -253,7 +299,13 @@ function GamePage() {
   const orientation: Color = myColor ?? "w";
   const topColor: Color = orientation === "w" ? "b" : "w";
   const playerName = (c: Color) => (c === "w" ? game.white.name : (game.black?.name ?? "Menunggu lawan…"));
-  const botThinking = game.mode === "ai" && active && turn === "b";
+  const botSide = botColor(game);
+  const botThinking = active && !!botSide && turn === botSide;
+  const botInfo = (c: Color) => {
+    if (c !== botSide) return null;
+    const d = game.difficulty ? DIFFICULTIES[game.difficulty] : null;
+    return { photo: botPhoto(game.difficulty), level: d ? `${d.label} · Elo ${d.elo}` : "Bot" };
+  };
   const whiteShare = game.analysis ? winPct(game.analysis) : 50;
   const link = typeof window === "undefined" ? "" : `${window.location.origin}/game/${game.code}`;
 
@@ -302,21 +354,22 @@ function GamePage() {
             name={playerName(topColor)}
             color={topColor}
             active={active && turn === topColor}
-            thinking={botThinking && topColor === "b"}
+            thinking={botThinking && topColor === botSide}
             you={myColor === topColor && game.mode === "player"}
+            bot={botInfo(topColor)}
           />
           <div className="relative">
             <Board
-              pieces={view.pieces}
+              pieces={shownPieces}
               orientation={orientation}
               myColor={active ? myColor : null}
               targetsFor={targetsFor}
               lastMove={shownLast ? { from: shownLast.from, to: shownLast.to } : null}
-              premove={premove}
+              premoves={premoves}
               checkSquare={view.checkSquare}
               badge={last && !pending ? { square: last.to, rating: last.rating } : null}
               onMove={onMove}
-              onCancelPremove={() => setPremove(null)}
+              onCancelPremove={() => setPremoves([])}
             />
             {promo && (
               <div className="absolute inset-0 z-40 flex items-center justify-center rounded-lg bg-background/70">
@@ -341,6 +394,25 @@ function GamePage() {
               </div>
             )}
           </div>
+          {premoves.length > 0 && (
+            <div
+              className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-xl border border-destructive bg-card px-3 py-2"
+              data-testid="premove-bar"
+            >
+              <p className="min-w-0 truncate text-sm">
+                <span className="font-bold">Premove ({premoves.length}):</span>{" "}
+                {premoves.map((p) => `${p.from.toUpperCase()}→${p.to.toUpperCase()}`).join(", ")}
+              </p>
+              <div className="flex shrink-0 gap-2">
+                <Button size="sm" variant="secondary" onClick={() => setPremoves((q) => q.slice(0, -1))}>
+                  <Undo2 /> Undo
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => setPremoves([])}>
+                  <X /> Cancel
+                </Button>
+              </div>
+            </div>
+          )}
           <div
             className="h-2 overflow-hidden rounded-full bg-background ring-1 ring-border"
             role="img"
@@ -352,8 +424,9 @@ function GamePage() {
             name={playerName(orientation)}
             color={orientation}
             active={active && turn === orientation}
-            thinking={botThinking && orientation === "b"}
+            thinking={botThinking && orientation === botSide}
             you={myColor === orientation && game.mode === "player"}
+            bot={botInfo(orientation)}
           />
         </div>
 
@@ -416,11 +489,6 @@ function GamePage() {
               </div>
             ) : (
               <p className="mt-2 text-sm text-muted-foreground">Belum ada langkah. Putih melangkah dulu.</p>
-            )}
-            {premove && (
-              <p className="mt-2 text-sm text-destructive">
-                Premove siap: {premove.from.toUpperCase()} → {premove.to.toUpperCase()}
-              </p>
             )}
           </section>
 

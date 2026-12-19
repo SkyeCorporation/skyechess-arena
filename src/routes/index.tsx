@@ -1,7 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { Link, createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { Bot, Code2, Swords, Users } from "lucide-react";
+import { Code2, Swords, Users } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
@@ -9,7 +9,8 @@ import { Logo } from "@/components/Logo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { DIFFICULTIES, type Difficulty } from "@/lib/chess/types";
+import { botPhoto } from "@/lib/chess/botAvatar";
+import { BOT_NAME, BOT_TAGLINE, DIFFICULTIES, type Difficulty } from "@/lib/chess/types";
 import { joinGame, startAiGame, startPlayerGame } from "@/lib/game.functions";
 import { nameKey, unwrap } from "@/lib/gameQuery";
 
@@ -113,12 +114,18 @@ function Index() {
       <div className="grid gap-5 md:grid-cols-2">
         <section className="rounded-2xl border border-border bg-card p-5 shadow-glow">
           <div className="mb-4 flex items-center gap-3">
-            <span className="bg-aurora flex size-11 items-center justify-center rounded-xl text-primary-foreground">
-              <Bot className="size-6" />
-            </span>
-            <div>
+            <img
+              src={botPhoto("easy")}
+              alt={`Foto ${BOT_NAME}`}
+              width={44}
+              height={44}
+              className="size-11 shrink-0 rounded-xl object-cover ring-2 ring-primary"
+            />
+            <div className="min-w-0">
               <h2 className="text-xl font-bold">Melawan Bot</h2>
-              <p className="text-sm text-muted-foreground">Pilih tingkat, langsung main.</p>
+              <p className="text-sm text-muted-foreground">
+                <span className="font-semibold text-foreground">{BOT_NAME}</span> — {BOT_TAGLINE}
+              </p>
             </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
@@ -130,12 +137,21 @@ function Index() {
                 onClick={() => ai.mutate(key)}
                 className="group rounded-xl border border-border bg-secondary p-3 text-left transition hover:-translate-y-0.5 hover:border-primary disabled:opacity-60"
               >
+                <img
+                  src={botPhoto(key)}
+                  alt=""
+                  width={48}
+                  height={48}
+                  loading="lazy"
+                  className="mb-2 size-12 rounded-full object-cover ring-2 ring-border transition group-hover:ring-primary"
+                />
                 <span className="block font-display text-lg font-bold">{d.label} bot</span>
                 <span className="block text-sm font-semibold text-primary">Elo {d.elo}</span>
                 <span className="mt-1 block text-xs text-muted-foreground">{d.blurb}</span>
               </button>
             ))}
           </div>
+          <p className="mt-3 text-xs text-muted-foreground">Warna kamu diacak: bisa Putih, bisa Hitam.</p>
         </section>
 
         <section className="rounded-2xl border border-border bg-card p-5">

@@ -1,8 +1,21 @@
 import { Chess } from "chess.js";
 
+import calmPhoto from "@/assets/esdeath-calm.jpg.asset.json";
+import fiercePhoto from "@/assets/esdeath-fierce.jpg.asset.json";
+
 import { renderGameImage } from "./boardImage.server";
 import { RATING_META } from "./chess/rating";
-import { isDifficulty, type GameData, type MoveRecord } from "./chess/types";
+import {
+  BOT_NAME,
+  BOT_TAGLINE,
+  DIFFICULTIES,
+  botColor,
+  botTier,
+  isDifficulty,
+  type Color,
+  type GameData,
+  type MoveRecord,
+} from "./chess/types";
 import {
   GameError,
   cleanCode,
@@ -11,6 +24,7 @@ import {
   createPlayerGame,
   getGame,
   joinPlayerGame,
+  playBot,
   playMove,
   resignGame,
 } from "./game.server";
@@ -51,6 +65,9 @@ function moveView(m: MoveRecord | null | undefined) {
 function view(game: GameData, origin: string, base: string, message: string, extra: Record<string, unknown> = {}) {
   const chess = new Chess(game.fen);
   const turn = chess.turn();
+  const botSide = botColor(game);
+  const level = game.difficulty ? DIFFICULTIES[game.difficulty] : null;
+  const photo = botTier(game.difficulty) === "fierce" ? fiercePhoto : calmPhoto;
   return {
     success: true,
     message,
@@ -63,6 +80,16 @@ function view(game: GameData, origin: string, base: string, message: string, ext
       game.status === "active" ? (turn === "w" ? game.white.name : (game.black?.name ?? null)) : null,
     skak: chess.inCheck(),
     pemain: { putih: game.white.name, hitam: game.black?.name ?? null },
+    warnaKamu: botSide ? colorName(botSide === "w" ? "b" : "w") : null,
+    bot: botSide
+      ? {
+          nama: `${BOT_NAME} — ${BOT_TAGLINE}`,
+          level: level?.label ?? null,
+          elo: level?.elo ?? null,
+          warna: colorName(botSide),
+          foto: `${origin}${photo.url}`,
+        }
+      : null,
     langkahTerakhir: moveView(game.moves.at(-1)),
     jumlahLangkah: game.moves.length,
     fen: game.fen,
@@ -118,8 +145,28 @@ export async function handleApi(request: Request, splat: string, base: string): 
       case "vsai/creategame": {
         const mode = (get("mode", "level") || "easy").toLowerCase();
         if (!isDifficulty(mode)) throw new GameError("mode harus easy, normal, hard atau champion.");
-        const game = await createAiGame(mode, get("name", "nama") || null);
-        return json(view(game, origin, base, `Game melawan ${game.black?.name ?? "bot"} dibuat. Kamu Putih, silakan melangkah.`));
+        const want = get("warna", "color").toLowerCase();
+        const side: Color | null =
+          want === "putih" || want === "white" || want === "w"
+            ? "w"
+            : want === "hitam" || want === "black" || want === "b"
+              ? "b"
+              : null;
+        if (want && !side && want !== "acak" && want !== "random") {
+          throw new GameError("warna harus putih, hitam atau acak.");
+        }
+        let game = await createAiGame(mode, get("name", "nama") || null, side);
+        const mine: Color = botColor(game) === "w" ? "b" : "w";
+        let message = `Game melawan ${BOT_NAME} (${DIFFICULTIES[mode].label}, Elo ${DIFFICULTIES[mode].elo}) dibuat. Kamu ${colorName(mine)}.`;
+        if (mine === "b") {
+          // The bot is White, so it opens the game before the reply goes out.
+          game = await playBot(game.code);
+          const first = game.moves.at(-1);
+          message += first ? ` ${BOT_NAME} membuka dengan ${first.san}. Giliranmu.` : "";
+        } else {
+          message += " Silakan melangkah.";
+        }
+        return json(view(game, origin, base, message, { langkahBot: moveView(game.moves.at(-1)) }));
       }
       case "vsplayer/creategame": {
         const game = await createPlayerGame(get("name", "nama"));
@@ -176,7 +223,9 @@ export async function handleApi(request: Request, splat: string, base: string): 
             }),
           );
         }
-        const png = await renderGameImage(game, get("flip", "balik") === "1");
+        const flip = get("flip", "balik");
+        // By default the board is drawn from the visitor's side in a bot game.
+        const png = await renderGameImage(game, flip ? flip === "1" : botColor(game) === "w");
         return new Response(png as BodyInit, {
           headers: { ...CORS, "Content-Type": "image/png", "Content-Length": String(png.length) },
         });

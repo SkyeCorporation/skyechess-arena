@@ -1,8 +1,9 @@
 import { Chess, type Square } from "chess.js";
 
 import { ATLAS_B64, ATLAS_META } from "./atlas.server";
+import { BOT_AVATAR_CALM_B64, BOT_AVATAR_FIERCE_B64, BOT_AVATAR_SIZE } from "./botAvatar.server";
 import { RATING_META } from "./chess/rating";
-import type { Color, GameData } from "./chess/types";
+import { BOT_TAGLINE, botColor, botTier, type Color, type GameData } from "./chess/types";
 
 type RGB = readonly [number, number, number];
 type FontName = keyof typeof ATLAS_META.fonts;
@@ -98,6 +99,19 @@ class Canvas {
         const dy = Math.max(Math.abs(j + 0.5 - cy) - hy, 0);
         const cov = Math.max(0, Math.min(1, 0.5 - (Math.sqrt(dx * dx + dy * dy) - r)));
         if (cov > 0) this.px(i, j, c, cov * alpha);
+      }
+    }
+  }
+
+  /** Draws a square RGB picture clipped to a circle. */
+  avatar(pixels: Uint8Array, size: number, x: number, y: number) {
+    const r = size / 2;
+    for (let j = 0; j < size; j++) {
+      for (let i = 0; i < size; i++) {
+        const d = Math.hypot(i + 0.5 - r, j + 0.5 - r);
+        const cov = Math.max(0, Math.min(1, r - d + 0.5));
+        const o = (j * size + i) * 3;
+        if (cov > 0) this.px(x + i, y + j, [pixels[o] ?? 0, pixels[o + 1] ?? 0, pixels[o + 2] ?? 0], cov);
       }
     }
   }
@@ -212,10 +226,30 @@ const PIECE_INDEX: Record<string, number> = Object.fromEntries(
   ATLAS_META.order.map((k, i) => [k, i]),
 );
 
-function playerBar(cv: Canvas, y: number, color: Color, name: string, sub: string, toMove: boolean) {
+function decode(b64: string) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function playerBar(
+  cv: Canvas,
+  y: number,
+  color: Color,
+  name: string,
+  sub: string,
+  toMove: boolean,
+  avatar: Uint8Array | null,
+) {
   cv.round(BX, y, 640, 44, 12, C.panel);
-  cv.round(BX + 10, y + 8, 28, 28, 14, color === "w" ? C.white : C.ink);
-  cv.round(BX + 14, y + 12, 20, 20, 10, color === "w" ? C.light : hex("#2b355f"));
+  if (avatar) {
+    cv.round(BX + 6, y + 4, 36, 36, 18, C.cyan);
+    cv.avatar(avatar, BOT_AVATAR_SIZE, BX + 8, y + 6);
+  } else {
+    cv.round(BX + 10, y + 8, 28, 28, 14, color === "w" ? C.white : C.ink);
+    cv.round(BX + 14, y + 12, 20, 20, 10, color === "w" ? C.light : hex("#2b355f"));
+  }
   const label = cv.fit("md", name, 330);
   const w = cv.text("md", label, BX + 50, y + 8, C.text);
   cv.text("sm", sub, BX + 62 + w, y + 13, C.dim);
@@ -244,12 +278,17 @@ export async function renderGameImage(game: GameData, flip = false): Promise<Uin
   cv.round(W - BX - rw - 28, 20, rw + 28, 38, 19, C.panel);
   cv.text("md", room, W - BX - rw - 14, 25, C.cyan);
 
-  const sub = (c: Color) => (c === "w" ? "Putih" : "Hitam");
+  const botSide = botColor(game);
+  const portrait = botSide
+    ? decode(botTier(game.difficulty) === "fierce" ? BOT_AVATAR_FIERCE_B64 : BOT_AVATAR_CALM_B64)
+    : null;
+  const sub = (c: Color) =>
+    `${c === "w" ? "Putih" : "Hitam"}${c === botSide ? ` - ${BOT_TAGLINE}` : ""}`;
   const top: Color = flip ? "w" : "b";
   const bottom: Color = flip ? "b" : "w";
   const nameOf = (c: Color) => (c === "w" ? game.white.name : (game.black?.name ?? "Menunggu lawan.."));
-  playerBar(cv, 78, top, nameOf(top), sub(top), active && turn === top);
-  playerBar(cv, 786, bottom, nameOf(bottom), sub(bottom), active && turn === bottom);
+  playerBar(cv, 78, top, nameOf(top), sub(top), active && turn === top, top === botSide ? portrait : null);
+  playerBar(cv, 786, bottom, nameOf(bottom), sub(bottom), active && turn === bottom, bottom === botSide ? portrait : null);
 
   // Board
   cv.round(BX - 8, BY - 8, 656, 656, 14, C.frame);

@@ -28,7 +28,7 @@ const ENDPOINTS: { path: string; title: string; note: string }[] = [
   {
     path: "/api/vsai/createGame?mode=easy",
     title: "Buat game melawan bot",
-    note: "mode: easy (800), normal (1600), hard (2100), champion (3200). Kamu bermain Putih.",
+    note: "mode: easy (800), normal (1600), hard (2100), champion (3200). Lawanmu Esdeath AI. Warnamu diacak (lihat warnaKamu); kalau kamu Hitam, bot langsung membuka. Tambahkan &warna=putih atau &warna=hitam untuk memilih sendiri.",
   },
   {
     path: "/api/vsai/move?room=KODE&petak=E2&ke=E4",
